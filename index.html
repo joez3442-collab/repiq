@@ -156,12 +156,17 @@ svg.gchart{width:100%;height:130px;display:block;margin-top:6px}
 (function(){
 const KEY='repiq.apikey',MODEL='claude-opus-5-5';
 function err(m,c){const e=new Error(m);if(c)e.code=c;return e}
+let noFb=localStorage.getItem('repiq.nofb')==='1';
 async function call(body){
-  const k=localStorage.getItem(KEY);if(!k)throw err('Add your Anthropic API key in Settings');
-  let r;try{r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':k,'anthropic-version':'2023-06-01','anthropic-beta':'server-side-fallback-2026-07-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify(Object.assign({model:MODEL,max_tokens:16000,fallbacks:'default'},body))})}
-  catch(e){throw err('No connection. Check your internet and try again.','unavailable')}
+  const k=(localStorage.getItem(KEY)||'').trim();if(!k)throw err('Add your Anthropic API key in Settings');
+  const h={'content-type':'application/json','x-api-key':k,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'};
+  const b=Object.assign({model:MODEL,max_tokens:16000},body);
+  if(!noFb){h['anthropic-beta']='server-side-fallback-2026-07-01';b.fallbacks='default'}
+  let r;try{r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:h,body:JSON.stringify(b)})}
+  catch(e){if(!noFb){noFb=true;localStorage.setItem('repiq.nofb','1');return call(body)}throw err('Could not reach Claude. Check your internet connection, and that the API key is correct.','unavailable')}
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===429||r.status===529)throw err('busy','rate_limited');if(r.status===401)throw err('Your API key was not accepted. Check it in Settings.');throw err((j.error&&j.error.message)||('Error '+r.status))}
+  if(!r.ok&&!noFb&&r.status===400&&/fallback|beta/i.test(JSON.stringify(j))){noFb=true;localStorage.setItem('repiq.nofb','1');return call(body)}
+  if(!r.ok){if(r.status===400&&/credit balance/i.test(JSON.stringify(j)))throw err('Your Anthropic account has no credits. Add credits at console.anthropic.com (Billing), then try again.');if(r.status===429||r.status===529)throw err('busy','rate_limited');if(r.status===401)throw err('Your API key was not accepted. Check it in Settings.');throw err((j.error&&j.error.message)||('Error '+r.status))}
   if(j.stop_reason==='refusal')throw err('Claude declined that request. Try rewording it.');
   return j}
 function norm(input){
@@ -183,6 +188,7 @@ async function sample(input,opts){opts=opts||{};const messages=norm(input);const
 sample.json=async function(prompt){const j=await call({messages:[{role:'user',content:prompt+'\n\nReply with only valid JSON, no code fences or other text.'}]});
   let t=txt(j).replace(/^```(?:json)?\s*/i,'').replace(/```\s*$/,'');
   try{return JSON.parse(t)}catch(e){const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf('}'),t.lastIndexOf(']'));if(a>=0&&b>a)return JSON.parse(t.slice(a,b+1));throw err('The AI reply could not be read. Try again.')}};
+window.repiqTest=async()=>{const j=await call({max_tokens:64,messages:[{role:'user',content:'Reply with the word OK.'}]});return txt(j)};
 window.repiqKey={get:()=>localStorage.getItem(KEY)||'',set:v=>{v=(v||'').trim();if(v)localStorage.setItem(KEY,v);else localStorage.removeItem(KEY)}};
 window.claude={standalone:true,use:async c=>c==='sample'&&localStorage.getItem(KEY)?sample:null};
 window.repiqSample=sample;
@@ -636,7 +642,7 @@ const chartObs=new ResizeObserver(()=>drawCharts());chartObs.observe(document.bo
 /* ---------- render: COACH ---------- */
 function renderCoach(){
   let h='<h1>AI coach</h1><p class="mute small">Ask anything about training, food or your progress. The coach sees your split, logs and macros, and can change them for you: swap exercises, rebuild a day, set calories, log meals or weigh-ins.</p>';
-  if(!sample)return h+'<div class="card">'+aiOff()+'</div>';
+  if(!sample)return h+'<div class="card"><h3>Turn on your AI coach</h3><p class="small mute">The coach runs on Claude using your own Anthropic API key. It stays on this phone.</p><ol class="small" style="padding-left:18px;line-height:1.6"><li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color:var(--acc)">console.anthropic.com</a> and sign in.</li><li>Add a few dollars of credit under Billing.</li><li>Tap Create Key, copy it, and paste it below.</li></ol><input id="c-key" type="password" autocomplete="off" placeholder="sk-ant-..."><button class="pri" style="width:100%;margin-top:8px" data-act="savekeyc">Turn on coach</button><div id="keymsg" class="small" style="margin-top:8px"></div></div>';
   h+='<div id="chatlog">';
   if(!S.chat.length)h+='<div class="chips" style="flex-wrap:wrap">'+['Build my Back, Legs and Shoulders days to match my Chest day','Is my weekly volume balanced?','I want to cut for summer, set my macros','My shoulder hurts on incline press, what should I swap?','Plan a high protein day of eating for my macros'].map(q=>'<button class="chip" data-act="ask" data-q="'+esc(q)+'" style="white-space:normal;text-align:start">'+esc(q)+'</button>').join('')+'</div>';
   S.chat.forEach(m=>{h+='<div class="msg '+(m.role==='user'?'u':m.role==='tool'?'t':'a')+'">'+esc(m.content)+'</div>'});
@@ -857,7 +863,11 @@ document.addEventListener('click',async ev=>{
     case 'send':{const t=$('#chatin');const q=t.value;t.value='';sendChat(q);break}
     case 'clearchat':S.chat=[];lsSave();render();break;
     case 'units':S.profile.units=v;b.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));saveProfile();render();break;
-    case 'savekey':window.repiqKey.set($('#s-key').value);sample=window.repiqKey.get()?window.repiqSample:null;closeSheet();render();toast(sample?'AI is on':'Key removed');break;
+    case 'savekey':case 'savekeyc':{const inp=$(a==='savekey'?'#s-key':'#c-key'),v=inp?inp.value.trim():'';if(!v){window.repiqKey.set('');sample=null;closeSheet();render();toast('Key removed');break}
+      const out=$('#keymsg');if(out)out.innerHTML='<span class="spin"></span> Checking your key…';window.repiqKey.set(v);
+      try{await window.repiqTest();sample=window.repiqSample;closeSheet();render();toast('AI coach is on')}
+      catch(e){window.repiqKey.set('');sample=null;const m=esc(aiErr(e));if(out)out.innerHTML='<span style="color:var(--bad)">'+m+'</span>';else{closeSheet();render();toast(aiErr(e))}}
+      break}
     case 'clearkey':window.repiqKey.set('');sample=null;closeSheet();render();toast('Key removed');break;
     case 'savesettings':S.profile.waterGoal=num($('#s-water').value)||100;S.profile.mealNames=$('#s-meals').value.split(',').map(s=>s.trim()).filter(Boolean).slice(0,8);if(!S.profile.mealNames.length)S.profile.mealNames=['Breakfast','Lunch','Dinner','Snacks'];saveProfile();closeSheet();render();toast('Settings saved');break;
     case 'copybackup':{const txt=JSON.stringify({profile:S.profile,program:S.program,logs:S.logs,food:S.food,bw:S.bw});try{await navigator.clipboard.writeText(txt);toast('Backup copied. Paste it in Notes to keep it.')}catch(e){$('#restorebox').innerHTML='<textarea readonly style="margin-top:8px">'+esc(txt)+'</textarea><p class="small mute">Copy this text and keep it somewhere safe.</p>'}break}
