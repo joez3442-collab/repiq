@@ -234,7 +234,9 @@ window.repiqKey={provider:v=>{if(v)localStorage.setItem(PKEY,v);return prov()},g
   get:()=>localStorage.getItem(kname(prov()))||'',set:v=>{v=(v||'').trim();if(v)localStorage.setItem(kname(prov()),v);else localStorage.removeItem(kname(prov()))}};
 window.claude={standalone:true,use:async c=>c==='sample'&&window.repiqKey.get()?sample:null};
 window.repiqSample=sample;
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+if('serviceWorker' in navigator){const had=!!navigator.serviceWorker.controller;let reloaded=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!reloaded){reloaded=true;location.reload()}});
+  addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})})}).catch(()=>{}));}
 })();
 </script>
 <script>
