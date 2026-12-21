@@ -950,12 +950,15 @@ document.addEventListener('focusin',ev=>{const bd=ev.target.dataset&&ev.target.d
 
 /* ---------- render root ---------- */
 function render(){
+  try{localStorage.setItem('repiq.ui',JSON.stringify({tab:UI.tab,week:UI.week,day:UI.day}))}catch(e){}
   const v={train:renderTrain,program:renderProgram,food:renderFood,progress:renderProgress,coach:renderCoach}[UI.tab]||renderTrain;
   $('#app').innerHTML=v();document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===UI.tab));
   requestAnimationFrame(drawCharts)}
 
 /* ---------- boot ---------- */
-function start(d){if(d&&d.tab)Object.assign(UI,d);lsLoad();render();loadDb()}
+function start(d){if(d&&d.tab)Object.assign(UI,d);lsLoad();
+  if(!(d&&d.tab)){try{const u=JSON.parse(localStorage.getItem('repiq.ui')||'null');if(u){if(u.tab)UI.tab=u.tab;const n=(S.program&&S.program.weekPlan||[]).length;if(u.week>=1&&(!n||u.week<=n))UI.week=u.week;if(u.day)UI.day=u.day}}catch(e){}}
+  render();loadDb()}
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot)hot.snapshot(()=>({tab:UI.tab,week:UI.week,day:UI.day,foodDate:UI.foodDate,progEx:UI.progEx,histDay:UI.histDay}));
 if(hot&&hot.ready)hot.ready(start);else start((hot&&hot.data)||{});
