@@ -152,7 +152,7 @@ svg.gchart{width:100%;height:130px;display:block;margin-top:6px}
 <input type="file" id="filepick" accept=".csv,.txt,.tsv,text/plain,text/csv" multiple hidden>
 
 <script>
-/* Standalone AI: calls the Claude API from this phone with the user's own key. */
+/* Standalone AI: calls Claude or Gemini from this phone with the user's own key. */
 (function(){
 const KEY='repiq.apikey',MODEL='claude-opus-5-5';
 function err(m,c){const e=new Error(m);if(c)e.code=c;return e}
@@ -174,7 +174,7 @@ function norm(input){
   const o=[];for(const x of m){const l=o[o.length-1];if(l&&l.role===x.role&&typeof l.content==='string')l.content+='\n\n'+x.content;else o.push(x)}
   if(o.length&&o[0].role!=='user')o.unshift({role:'user',content:'Hi'});return o}
 const txt=j=>(j.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('').trim();
-async function sample(input,opts){opts=opts||{};const messages=norm(input);const tools=opts.tools||[];
+async function sampleC(input,opts){opts=opts||{};const messages=norm(input);const tools=opts.tools||[];
   const defs=tools.map(t=>({name:t.name,description:t.description||'',input_schema:t.inputSchema||{type:'object',properties:{}}}));
   for(let turn=0;turn<12;turn++){
     const j=await call(defs.length?{messages,tools:defs}:{messages});
@@ -185,12 +185,54 @@ async function sample(input,opts){opts=opts||{};const messages=norm(input);const
       res.push({type:'tool_result',tool_use_id:b.id,content:JSON.stringify(c===undefined?{ok:true}:c),is_error:isErr})}
     messages.push({role:'user',content:res});if(opts.onText)opts.onText({text:'Working…'})}
   return {text:'Done.'}}
-sample.json=async function(prompt){const j=await call({messages:[{role:'user',content:prompt+'\n\nReply with only valid JSON, no code fences or other text.'}]});
+sampleC.json=async function(prompt){const j=await call({messages:[{role:'user',content:prompt+'\n\nReply with only valid JSON, no code fences or other text.'}]});
   let t=txt(j).replace(/^```(?:json)?\s*/i,'').replace(/```\s*$/,'');
   try{return JSON.parse(t)}catch(e){const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf('}'),t.lastIndexOf(']'));if(a>=0&&b>a)return JSON.parse(t.slice(a,b+1));throw err('The AI reply could not be read. Try again.')}};
-window.repiqTest=async()=>{const j=await call({max_tokens:64,messages:[{role:'user',content:'Reply with the word OK.'}]});return txt(j)};
-window.repiqKey={get:()=>localStorage.getItem(KEY)||'',set:v=>{v=(v||'').trim();if(v)localStorage.setItem(KEY,v);else localStorage.removeItem(KEY)}};
-window.claude={standalone:true,use:async c=>c==='sample'&&localStorage.getItem(KEY)?sample:null};
+const testC=async()=>{const j=await call({max_tokens:64,messages:[{role:'user',content:'Reply with the word OK.'}]});return txt(j)};
+/* ---- Gemini (Google AI Studio key, free tier) ---- */
+const GKEY='repiq.gkey',PKEY='repiq.provider',GMODELS=['gemini-3.5-flash','gemini-3.1-flash-lite','gemini-2.5-flash'];
+async function gcall(body,st){
+  const k=(localStorage.getItem(GKEY)||'').trim();if(!k)throw err('Add your Gemini API key in Settings');
+  for(let i=st.m;i<GMODELS.length;i++){let r;
+    try{r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+GMODELS[i]+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':k},body:JSON.stringify(body)})}
+    catch(e){throw err('Could not reach Gemini. Check your internet connection.','unavailable')}
+    const j=await r.json().catch(()=>({}));
+    if(r.ok){st.m=i;if(j.promptFeedback&&j.promptFeedback.blockReason)throw err('Gemini declined that request. Try rewording it.');return j}
+    const msg=(j.error&&j.error.message)||'';
+    if(r.status===429||r.status===503||r.status===404||r.status===500)continue;
+    if(/API key|API_KEY/i.test(msg)||r.status===401||r.status===403)throw err('Your Gemini key was not accepted. Check it in Settings.');
+    throw err(msg||('Error '+r.status))}
+  throw err('busy','rate_limited')}
+const gparts=j=>((j.candidates&&j.candidates[0]&&j.candidates[0].content)||{}).parts||[];
+const gtxt=j=>gparts(j).filter(x=>x.text&&!x.thought).map(x=>x.text).join('').trim();
+function gnorm(input){return norm(input).map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}))}
+function gschema(sc){if(!sc||typeof sc!=='object')return sc;const o={};for(const k of ['type','description','enum','required','items','properties']){if(sc[k]===undefined)continue;
+  if(k==='properties'){o.properties={};for(const n in sc.properties)o.properties[n]=gschema(sc.properties[n])}else if(k==='items')o.items=gschema(sc.items);else o[k]=sc[k]}return o}
+async function sampleG(input,opts){opts=opts||{};const contents=gnorm(input),tools=opts.tools||[],st={m:0};
+  const decl=tools.map(t=>{const d={name:t.name,description:t.description||''};const sc=t.inputSchema;if(sc&&sc.properties&&Object.keys(sc.properties).length)d.parameters=gschema(sc);return d});
+  for(let turn=0;turn<12;turn++){
+    const j=await gcall(decl.length?{contents,tools:[{functionDeclarations:decl}]}:{contents},st);
+    const ps=gparts(j),calls=ps.filter(x=>x.functionCall);
+    if(!calls.length){const text=gtxt(j);if(opts.onText)opts.onText({text});return {text}}
+    contents.push(j.candidates[0].content);const res=[];
+    for(const x of calls){const fc=x.functionCall,t=tools.find(y=>y.name===fc.name);let c;
+      try{c=t?await t.execute(fc.args||{}):{error:'unknown tool'}}catch(e){c={error:String(e&&e.message||e)}}
+      const fr={name:fc.name,response:{result:c===undefined?{ok:true}:c}};if(fc.id)fr.id=fc.id;res.push({functionResponse:fr})}
+    contents.push({role:'user',parts:res});if(opts.onText)opts.onText({text:'Working…'})}
+  return {text:'Done.'}}
+sampleG.json=async function(prompt){const j=await gcall({contents:[{role:'user',parts:[{text:prompt+'\n\nReply with only valid JSON.'}]}],generationConfig:{responseMimeType:'application/json'}},{m:0});
+  let t=gtxt(j).replace(/^```(?:json)?\s*/i,'').replace(/```\s*$/,'');
+  try{return JSON.parse(t)}catch(e){const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf('}'),t.lastIndexOf(']'));if(a>=0&&b>a)return JSON.parse(t.slice(a,b+1));throw err('The AI reply could not be read. Try again.')}};
+const testG=async()=>gtxt(await gcall({contents:[{role:'user',parts:[{text:'Reply with the word OK.'}]}]},{m:0}));
+/* ---- provider switch ---- */
+const prov=()=>localStorage.getItem(PKEY)||(localStorage.getItem(KEY)?'claude':'gemini');
+const kname=p=>p==='gemini'?GKEY:KEY;
+const sample=(i,o)=>prov()==='gemini'?sampleG(i,o):sampleC(i,o);
+sample.json=(p,o)=>prov()==='gemini'?sampleG.json(p,o):sampleC.json(p,o);
+window.repiqTest=()=>prov()==='gemini'?testG():testC();
+window.repiqKey={provider:v=>{if(v)localStorage.setItem(PKEY,v);return prov()},getFor:p=>localStorage.getItem(kname(p))||'',
+  get:()=>localStorage.getItem(kname(prov()))||'',set:v=>{v=(v||'').trim();if(v)localStorage.setItem(kname(prov()),v);else localStorage.removeItem(kname(prov()))}};
+window.claude={standalone:true,use:async c=>c==='sample'&&window.repiqKey.get()?sample:null};
 window.repiqSample=sample;
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 })();
@@ -339,7 +381,7 @@ const toKg=v=>S.profile.units==='kg'?num(v):num(v)/LB;
 const wu=()=>S.profile.units;
 
 /* ---------- AI ---------- */
-function aiOff(){return '<p class="small mute">AI features turn on once you add your Anthropic API key in Settings (gear icon, top right).</p>'}
+function aiOff(){return '<p class="small mute">AI features turn on once you add a free Gemini key or a Claude key in Settings (gear icon, top right).</p>'}
 async function askJSON(prompt,tier){if(!sample)throw {message:'AI is not available here'};return await sample.json(prompt,{modelTier:tier||'default'})}
 function aiErr(e){if(e&&e.code==='not_granted')return 'AI access was declined. You can allow it next time you tap an AI button.';if(e&&e.code==='rate_limited')return 'AI is busy right now. Try again in a minute.';return 'AI could not finish that: '+((e&&e.message)||'unknown error')}
 function programForAI(){return {name:P().name,weeks:P().weekPlan.length,weekPlan:P().weekPlan,deloadSets:P().deloadSets,days:P().days.map(d=>({id:d.id,name:d.name,exercises:d.ex.map(e=>({name:e.name,muscle:e.m,sets:e.sets,reps:e.reps,restSec:e.rest}))}))}}
@@ -640,9 +682,14 @@ function sparkline(name){const p=e1Series(name).slice(-8);if(p.length<2)return '
 const chartObs=new ResizeObserver(()=>drawCharts());chartObs.observe(document.body);
 
 /* ---------- render: COACH ---------- */
+function aiSetup(px){const pv=window.repiqKey.provider(),g=pv==='gemini',k=window.repiqKey.get();
+  return '<p class="small mute">Pick the AI that powers the coach, split builder and food logging. Your key stays on this phone.</p><div class="seg" style="margin:8px 0"><button data-act="aiprov" data-v="gemini" class="'+(g?'on':'')+'">Gemini (free)</button><button data-act="aiprov" data-v="claude" class="'+(g?'':'on')+'">Claude (paid)</button></div>'+
+  (g?'<ol class="small" style="padding-left:18px;line-height:1.6"><li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--acc)">aistudio.google.com/apikey</a> and sign in with Google.</li><li>Tap Create API key and copy it.</li><li>Paste it below. Don\'t turn on billing and it stays free.</li></ol><p class="small mute">Free tier: Google limits how much you can use per day and can use what you send (including workout, food and weight data the coach reads) to improve its products.</p>'
+     :'<ol class="small" style="padding-left:18px;line-height:1.6"><li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color:var(--acc)">console.anthropic.com</a> and sign in.</li><li>Add a few dollars of credit under Billing.</li><li>Tap Create Key, copy it, and paste it below.</li></ol>')+
+  '<input id="'+px+'-key" type="password" autocomplete="off" placeholder="'+(g?'AIza...':'sk-ant-...')+'" value="'+esc(k)+'"><div class="row" style="margin-top:8px"><button class="pri grow" data-act="savekey" data-v="'+px+'">'+(k?'Save key':'Turn on AI')+'</button>'+(k?'<button class="sm ghost" data-act="clearkey">Remove key</button>':'')+'</div><div id="'+px+'-keymsg" class="small" style="margin-top:8px"></div>'}
 function renderCoach(){
   let h='<h1>AI coach</h1><p class="mute small">Ask anything about training, food or your progress. The coach sees your split, logs and macros, and can change them for you: swap exercises, rebuild a day, set calories, log meals or weigh-ins.</p>';
-  if(!sample)return h+'<div class="card"><h3>Turn on your AI coach</h3><p class="small mute">The coach runs on Claude using your own Anthropic API key. It stays on this phone.</p><ol class="small" style="padding-left:18px;line-height:1.6"><li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color:var(--acc)">console.anthropic.com</a> and sign in.</li><li>Add a few dollars of credit under Billing.</li><li>Tap Create Key, copy it, and paste it below.</li></ol><input id="c-key" type="password" autocomplete="off" placeholder="sk-ant-..."><button class="pri" style="width:100%;margin-top:8px" data-act="savekeyc">Turn on coach</button><div id="keymsg" class="small" style="margin-top:8px"></div></div>';
+  if(!sample)return h+'<div class="card"><h3>Turn on your AI coach</h3>'+aiSetup('c')+'</div>';
   h+='<div id="chatlog">';
   if(!S.chat.length)h+='<div class="chips" style="flex-wrap:wrap">'+['Build my Back, Legs and Shoulders days to match my Chest day','Is my weekly volume balanced?','I want to cut for summer, set my macros','My shoulder hurts on incline press, what should I swap?','Plan a high protein day of eating for my macros'].map(q=>'<button class="chip" data-act="ask" data-q="'+esc(q)+'" style="white-space:normal;text-align:start">'+esc(q)+'</button>').join('')+'</div>';
   S.chat.forEach(m=>{h+='<div class="msg '+(m.role==='user'?'u':m.role==='tool'?'t':'a')+'">'+esc(m.content)+'</div>'});
@@ -773,7 +820,7 @@ function settingsSheet(){const p=S.profile;openSheet('<h2>Settings</h2><label>Un
   '<label for="s-water">Daily water goal ('+(p.units==='kg'?'ml':'oz')+')</label><input id="s-water" inputmode="numeric" value="'+esc(p.waterGoal)+'">'+
   '<label for="s-meals">Meals (comma separated)</label><input id="s-meals" value="'+esc(p.mealNames.join(', '))+'">'+
   '<div class="row" style="margin-top:12px"><button class="pri grow" data-act="savesettings">Save</button></div>'+
-  '<h3 style="margin-top:22px">AI coach</h3><p class="small mute">RepIQ uses Claude for the coach, split builder and food logging. Paste an API key from console.anthropic.com (Settings, API Keys). It stays on this phone and usage is billed to that account.</p>'+'<input id="s-key" type="password" autocomplete="off" placeholder="sk-ant-..." value="'+esc(window.repiqKey.get())+'"><div class="row" style="margin-top:8px"><button class="sm pri" data-act="savekey">Save key</button>'+(window.repiqKey.get()?'<button class="sm ghost" data-act="clearkey">Remove key</button>':'')+'</div>'+'<h3 style="margin-top:22px">Backup</h3><p class="small mute">Your data is saved on this phone. Copy a backup now and then and keep it in Notes. To bring your data over from the Claude version, tap Copy backup there, then Restore from backup here.</p>'+
+  '<h3 style="margin-top:22px">AI coach</h3>'+aiSetup('s')+'<h3 style="margin-top:22px">Backup</h3><p class="small mute">Your data is saved on this phone. Copy a backup now and then and keep it in Notes. To bring your data over from the Claude version, tap Copy backup there, then Restore from backup here.</p>'+
   '<div class="row"><button class="sm" data-act="copybackup">Copy backup</button><button class="sm ghost" data-act="restore">Restore from backup</button></div><div id="restorebox"></div>'+
   '<button class="ghost" style="width:100%;margin-top:14px" data-act="close">Close</button>')}
 
@@ -863,10 +910,11 @@ document.addEventListener('click',async ev=>{
     case 'send':{const t=$('#chatin');const q=t.value;t.value='';sendChat(q);break}
     case 'clearchat':S.chat=[];lsSave();render();break;
     case 'units':S.profile.units=v;b.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));saveProfile();render();break;
-    case 'savekey':case 'savekeyc':{const inp=$(a==='savekey'?'#s-key':'#c-key'),v=inp?inp.value.trim():'';if(!v){window.repiqKey.set('');sample=null;closeSheet();render();toast('Key removed');break}
-      const out=$('#keymsg');if(out)out.innerHTML='<span class="spin"></span> Checking your key…';window.repiqKey.set(v);
-      try{await window.repiqTest();sample=window.repiqSample;closeSheet();render();toast('AI coach is on')}
-      catch(e){window.repiqKey.set('');sample=null;const m=esc(aiErr(e));if(out)out.innerHTML='<span style="color:var(--bad)">'+m+'</span>';else{closeSheet();render();toast(aiErr(e))}}
+    case 'aiprov':{window.repiqKey.provider(v);sample=window.repiqKey.get()?window.repiqSample:null;const inSheet=!!$('#s-key');render();if(inSheet)settingsSheet();break}
+    case 'savekey':{const inp=$('#'+v+'-key'),out=$('#'+v+'-keymsg'),val=inp?inp.value.trim():'';if(!val){window.repiqKey.set('');sample=null;closeSheet();render();toast('Key removed');break}
+      if(out)out.innerHTML='<span class="spin"></span> Checking your key…';window.repiqKey.set(val);
+      try{await window.repiqTest();sample=window.repiqSample;closeSheet();render();toast('AI is on ('+(window.repiqKey.provider()==='gemini'?'Gemini':'Claude')+')')}
+      catch(e){window.repiqKey.set('');sample=null;if(out)out.innerHTML='<span style="color:var(--bad)">'+esc(aiErr(e))+'</span>'}
       break}
     case 'clearkey':window.repiqKey.set('');sample=null;closeSheet();render();toast('Key removed');break;
     case 'savesettings':S.profile.waterGoal=num($('#s-water').value)||100;S.profile.mealNames=$('#s-meals').value.split(',').map(s=>s.trim()).filter(Boolean).slice(0,8);if(!S.profile.mealNames.length)S.profile.mealNames=['Breakfast','Lunch','Dinner','Snacks'];saveProfile();closeSheet();render();toast('Settings saved');break;
