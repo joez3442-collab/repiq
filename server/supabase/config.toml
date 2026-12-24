@@ -1,0 +1,10 @@
+project_id = "gym-coach"
+
+[auth]
+enable_signup = true
+# Every install gets a private account without typing anything.
+enable_anonymous_sign_ins = true
+
+# RevenueCat's webhook has no user token, so the function checks tokens itself.
+[functions.api]
+verify_jwt = false

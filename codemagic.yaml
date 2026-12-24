@@ -1,0 +1,35 @@
+# Builds the iPhone app on Codemagic's Macs and sends it to TestFlight.
+# Start it by hand in Codemagic once mobile/app.config.json is filled in.
+workflows:
+  ios-testflight:
+    name: iPhone app to TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    working_directory: mobile
+    integrations:
+      app_store_connect: App Store Connect # the name given to the API key in Codemagic
+    environment:
+      node: 24
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.example.gymcoach # must match mobile/app.config.json
+    scripts:
+      - name: Check the settings
+        script: npm ci && npm run check-release
+      - name: Build the app's screens
+        script: npm run sync
+      - name: Set up signing
+        script: xcode-project use-profiles --project ios/App/App.xcodeproj
+      - name: Set the build number
+        script: cd ios/App && agvtool new-version -all "$PROJECT_BUILD_NUMBER"
+      - name: Build the iPhone app
+        script: xcode-project build-ipa --project ios/App/App.xcodeproj --scheme App
+    artifacts:
+      - mobile/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false # internal testers get builds without Apple's beta review
+        submit_to_app_store: false
