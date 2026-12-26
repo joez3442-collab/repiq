@@ -32,7 +32,8 @@ jobs:
       - run: npm ci && npm test
         working-directory: mobile
   iphone:
-    runs-on: macos-26
+    # The Intel Macs: GitHub often has no Apple silicon ones free.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
