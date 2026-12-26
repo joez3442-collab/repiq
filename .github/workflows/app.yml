@@ -1,0 +1,62 @@
+name: App checks
+on:
+  pull_request:
+    paths: ["mobile/**", "server/**", ".github/workflows/app.yml"]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+      - run: deno check --config supabase/functions/api/deno.json supabase/functions/api/index.ts
+        working-directory: server
+      - run: deno test --config supabase/functions/api/deno.json tests/
+        working-directory: server
+      - run: psql -h localhost -U postgres -v migration=supabase/migrations/20261224000000_ai_usage.sql -f tests/database.sql
+        working-directory: server
+        env: { PGPASSWORD: test }
+  screens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci && npm test
+        working-directory: mobile
+  iphone:
+    # The Intel Macs: GitHub often has no Apple silicon ones free.
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci && npm run sync
+        working-directory: mobile
+      - name: Build for the iPhone simulator
+        working-directory: mobile
+        run: >-
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release
+          -sdk iphonesimulator -destination "generic/platform=iOS Simulator"
+          -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Open it in a simulator
+        working-directory: mobile
+        run: |
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/Build/Products/Release-iphonesimulator/App.app
+          xcrun simctl launch "$id" "$(node -p 'require("./app.config.json").bundleId')"
+          sleep 20
+          xcrun simctl io "$id" screenshot screen.png
+          # Also put a small copy in the log, for reviewers who can't download artifacts.
+          sips -Z 900 -s format jpeg -s formatOptions 60 screen.png --out screen.jpg >/dev/null
+          echo "screen.jpg:$(base64 -i screen.jpg | tr -d '\n')"
+      - uses: actions/upload-artifact@v4
+        with: { name: simulator-screen, path: mobile/screen.png }

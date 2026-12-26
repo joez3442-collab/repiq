@@ -1,0 +1,11 @@
+{
+  "name": "Liftmind",
+  "bundleId": "com.example.gymcoach",
+  "apiUrl": "",
+  "supabaseUrl": "",
+  "supabasePublishableKey": "",
+  "revenueCatAppleKey": "",
+  "privacyUrl": "",
+  "supportUrl": "",
+  "termsUrl": "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"
+}
