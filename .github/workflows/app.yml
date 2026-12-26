@@ -55,5 +55,8 @@ jobs:
           xcrun simctl launch "$id" "$(node -p 'require("./app.config.json").bundleId')"
           sleep 20
           xcrun simctl io "$id" screenshot screen.png
+          # Also put a small copy in the log, for reviewers who can't download artifacts.
+          sips -Z 900 -s format jpeg -s formatOptions 60 screen.png --out screen.jpg >/dev/null
+          echo "screen.jpg:$(base64 -i screen.jpg | tr -d '\n')"
       - uses: actions/upload-artifact@v4
         with: { name: simulator-screen, path: mobile/screen.png }
